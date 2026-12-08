@@ -383,6 +383,35 @@ const NodeFlowInstance = ({
 
   const [multiSelectList, setMultiSelectList] = useState([]);
 
+  const incomingEdge =
+    selectedNode && !multiSelectOn && multiSelectList.length <= 1
+      ? edges.find(
+          (edge) =>
+            edge.target === selectedNode.currentId &&
+            (!selectedNode.parentId || edge.source === selectedNode.parentId),
+        )
+      : null;
+
+  const resetSelectedArrowBend = () => {
+    if (!incomingEdge) return;
+
+    setEdges((currentEdges) =>
+      currentEdges.map((edge) =>
+        edge.id === incomingEdge.id &&
+        edge.source === incomingEdge.source &&
+        edge.target === selectedNode.currentId
+          ? {
+              ...edge,
+              data: {
+                ...edge.data,
+                midOffset: { x: 0, y: 0 },
+              },
+            }
+          : edge,
+      ),
+    );
+  };
+
   const toggleMultiSelect = () => {
     setMultiSelectOn((prevState) => {
       if (!multiSelectOn) {
@@ -928,6 +957,16 @@ const NodeFlowInstance = ({
             multiSelectOn={multiSelectOn}
             multiSelectList={multiSelectList}
           />
+
+          <button
+            type="button"
+            className="tree-flow-panel-btn"
+            onClick={resetSelectedArrowBend}
+            disabled={!incomingEdge}
+            title="Reset the connection arrow to its default bend."
+          >
+            Reset Arrow Bend
+          </button>
 
           <button
             className={

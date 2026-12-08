@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from "react";
+import React, { useRef, useEffect } from "react";
 import { useReactFlow, EdgeLabelRenderer } from "@xyflow/react";
 
 /*
@@ -290,7 +290,7 @@ const DetailedEdge = ({
   style = {},
   data,
 }) => {
-  const { getNode, getInternalNode } = useReactFlow();
+  const { getNode, getInternalNode, updateEdgeData } = useReactFlow();
 
   const svgRef = useRef(null);
 
@@ -301,9 +301,7 @@ const DetailedEdge = ({
   const initialMidX = (sourceX + targetX) / 2;
   const initialMidY = (sourceY + targetY) / 2;
 
-  const [midOffset, setMidOffset] = useState(
-    () => data?.midOffset || { x: 0, y: 0 },
-  );
+  const midOffset = data?.midOffset || { x: 0, y: 0 };
 
   const bendX = initialMidX + midOffset.x;
   const bendY = initialMidY + midOffset.y;
@@ -647,34 +645,19 @@ const DetailedEdge = ({
 
     const deltaY = svgCoords.y - dragStart.current.y;
 
-    setMidOffset({
-      x: midOffsetStart.current.x + deltaX,
-      y: midOffsetStart.current.y + deltaY,
+    if (!data?.admin) return;
+
+    updateEdgeData(id, {
+      midOffset: {
+        x: midOffsetStart.current.x + deltaX,
+        y: midOffsetStart.current.y + deltaY,
+      },
     });
   };
 
   const onMouseUp = () => {
     isDragging.current = false;
   };
-
-  /*
-   * SAVE EXISTING MIDPOINT OFFSETS
-   */
-
-  useEffect(() => {
-    if (!data?.setExistingMidOffsets) return;
-
-    data.setExistingMidOffsets((items) =>
-      items.map((item) =>
-        item.edgeId === id
-          ? {
-              ...item,
-              midOffset,
-            }
-          : item,
-      ),
-    );
-  }, [midOffset, id, data?.setExistingMidOffsets]);
 
   /*
    * DRAGGING EVENT LISTENERS
