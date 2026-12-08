@@ -1,8 +1,6 @@
 import { useCallback, useEffect, useState, useRef } from "react";
 import { Handle, Position } from "@xyflow/react";
 import "../../../../../CSS/Admin/TreeEditorNodeFlow.css";
-import { FontAwesomeIcon } from "@fortawesome/react-fontawesome";
-import { faTrashAlt } from "@fortawesome/free-solid-svg-icons";
 
 /*
  * ============================================================
@@ -101,37 +99,24 @@ const getHandleStyle = (type, available) => ({
 
 function QuestionInput({
   data: {
-    getNodeId,
-    setAllNodes,
     nodeHeight,
     nodeType,
-    savedXOffset,
-    setSavedXOffset,
     rootNode,
-    generateNodeId,
     updateNodeContent,
-    setRootNode,
-    generateNode,
-    setEdges,
     edges,
-    flattenTree,
     content,
     setSelectedNode,
     selectedNode,
-    forceReRender,
     forceNodesReRender,
     multiSelectOn,
-    setMultiSelectOn,
     multiSelectList,
     setMultiSelectList,
     ...restData
   },
   id,
   isConnectable,
-  positionAbsoluteX,
-  positionAbsoluteY,
 }) {
-  const [currentNodeHeight, setCurrentNodeHeight] = useState(nodeHeight ?? 0);
+  const [currentNodeHeight] = useState(nodeHeight ?? 0);
 
   const [nodeColorClass, setNodeColorClass] = useState("tree-flow-root-color");
 
@@ -184,74 +169,6 @@ function QuestionInput({
    * ============================================================
    */
 
-  const addNewNode = (newNodeType) => {
-    const updatedNodeHeight = currentNodeHeight + 1;
-
-    const newNode = {
-      id: generateNodeId(),
-
-      data: {
-        getNodeId,
-        setAllNodes,
-        savedXOffset,
-        setSavedXOffset,
-        rootNode,
-        generateNodeId,
-        updateNodeContent,
-        setRootNode,
-        generateNode,
-        nodeHeight: updatedNodeHeight,
-        nodeType: newNodeType === "no" ? "no" : "yes",
-        ...restData,
-      },
-
-      type: "questionInput",
-
-      position: {
-        x:
-          newNodeType === "no"
-            ? positionAbsoluteX - (200 + savedXOffset)
-            : positionAbsoluteX + (200 + savedXOffset),
-
-        y: positionAbsoluteY + 250,
-      },
-    };
-
-    setAllNodes((nds) => nds.concat(newNode));
-
-    const newEdge = {
-      id: `edge_${id}_${newNode.id}`,
-      source: id,
-      target: newNode.id,
-      sourceHandle: newNodeType,
-
-      className:
-        newNodeType === "no" ? "tree-flow-no-edge" : "tree-flow-yes-edge",
-
-      type: "detailed",
-    };
-
-    setEdges((eds) => eds.concat(newEdge));
-  };
-
-  /*
-   * ============================================================
-   * DELETE FLOW NODE
-   * ============================================================
-   */
-
-  const deleteFlowNode = () => {
-    setAllNodes((nds) => nds.filter((node) => node.id !== id));
-  };
-
-  const onAddNoNode = () => {
-    addNewNode("no");
-  };
-
-  const onAddYesNode = () => {
-    addNewNode("yes");
-  };
-
   /*
    * ============================================================
    * TREE LOOKUP
@@ -259,10 +176,12 @@ function QuestionInput({
    */
 
   const findNodeById = (targetNodeId) => {
+    const visited = new Set();
     const _findNodeById = (node) => {
-      if (node === undefined || node === null) {
+      if (!node || visited.has(node.currentId)) {
         return undefined;
       }
+      visited.add(node.currentId);
 
       if (node.currentId === targetNodeId) {
         return node;
@@ -340,7 +259,7 @@ function QuestionInput({
    * Root nodes do not expose an inbound
    * connection handle.
    */
-  const inboundAvailable = nodeType === "detached" && isConnectable !== false;
+  const inboundAvailable = id !== rootNode?.currentId && isConnectable !== false;
 
   /*
    * OUTBOUND HANDLES
@@ -356,126 +275,9 @@ function QuestionInput({
 
   /*
    * ============================================================
-   * TREE RELATIONSHIP UPDATES
-   * ============================================================
-   */
-
-  const addYesChild = (targetNodeId, nodeToInsert) => {
-    const addYesChildToTarget = (node) => {
-      if (node.currentId === targetNodeId) {
-        return {
-          ...node,
-          yesChild: node.yesChild.concat(nodeToInsert),
-        };
-      } else if (node.noChild.length || node.yesChild.length) {
-        return {
-          ...node,
-
-          noChild: node.noChild.map(addYesChildToTarget),
-
-          yesChild: node.yesChild.map(addYesChildToTarget),
-        };
-      }
-
-      return node;
-    };
-
-    let newRootNode = addYesChildToTarget(rootNode);
-
-    setRootNode(newRootNode);
-  };
-
-  const addNoChild = (targetNodeId, nodeToInsert) => {
-    const addNoChildToTarget = (node) => {
-      if (node.currentId === targetNodeId) {
-        return {
-          ...node,
-          noChild: [...node.noChild, nodeToInsert],
-        };
-      }
-
-      const updatedNoChild = node.noChild.map(addNoChildToTarget);
-
-      const updatedYesChild = node.yesChild.map(addNoChildToTarget);
-
-      return {
-        ...node,
-        noChild: updatedNoChild,
-        yesChild: updatedYesChild,
-      };
-    };
-
-    const updatedRootNode = addNoChildToTarget(rootNode);
-
-    setRootNode(updatedRootNode);
-  };
-
-  /*
-   * ============================================================
    * ADD NODE TO TREE
    * ============================================================
    */
-
-  const onAddNode = (event) => {
-    let newNode = generateNode();
-
-    let targetNodeId = id;
-
-    let addType = event.target.getAttribute("data-node-type");
-
-    newNode.parentId = targetNodeId;
-
-    newNode.yPos = positionAbsoluteY + 250;
-
-    if (addType === "yes") {
-      newNode.xPos = positionAbsoluteX + (200 + savedXOffset);
-
-      addYesChild(targetNodeId, newNode);
-
-      onAddYesNode();
-    } else {
-      newNode.xPos = positionAbsoluteX - (200 + savedXOffset);
-
-      addNoChild(targetNodeId, newNode);
-
-      onAddNoNode();
-    }
-  };
-
-  /*
-   * ============================================================
-   * DELETE TREE NODE
-   * ============================================================
-   */
-
-  const deleteChild = (nodeIdToDelete) => {
-    const deleteNodeRecursively = (node) => {
-      if (node.currentId === nodeIdToDelete) {
-        return null;
-      }
-
-      const updatedNoChild = node.noChild.map(deleteNodeRecursively);
-
-      const updatedYesChild = node.yesChild.map(deleteNodeRecursively);
-
-      return {
-        ...node,
-
-        noChild: updatedNoChild.filter(Boolean),
-
-        yesChild: updatedYesChild.filter(Boolean),
-      };
-    };
-
-    const updatedRootNode = deleteNodeRecursively(rootNode);
-
-    setRootNode(updatedRootNode);
-  };
-
-  const onDeleteNode = (event) => {
-    deleteFlowNode();
-    deleteChild(id);
-  };
 
   /*
    * ============================================================

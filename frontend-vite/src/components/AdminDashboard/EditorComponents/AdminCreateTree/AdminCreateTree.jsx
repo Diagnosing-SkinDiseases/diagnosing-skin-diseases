@@ -6,7 +6,7 @@ import EditTreeTitle from "./EditTreeTitle";
 import NodeFlow from "./NodeFlow/NodeFlow";
 import ArticleCover from "./ArticleCover";
 import AboutLink from "./AboutLink";
-import { serializeEditorForest } from "../../../treeForest";
+import { getForestNodes, serializeEditorForest, updateForestNode } from "../../../treeForest";
 
 /**
  * AdminCreateTree component allows creating or editing a decision tree in the admin panel.
@@ -46,11 +46,30 @@ const AdminCreateTree = ({
   }));
   const { rootNode, detachedTrees } = forest;
   const setRootNode = useCallback((update) => {
-    setForest((current) => ({
-      ...current,
-      rootNode: typeof update === "function" ? update(current.rootNode) : update,
+    const current = forest;
+    const apply = typeof update === "function" ? update : () => update;
+    const componentRoots = [current.rootNode, ...current.detachedTrees];
+    const updatedRoots = componentRoots.map((root) => apply(root));
+    const oldById = new Map(getForestNodes(current.rootNode, current.detachedTrees).map((node) => [node.currentId, node]));
+    const updatedById = new Map();
+    updatedRoots.forEach((root) => getForestNodes(root, []).forEach((node) => {
+      if (!updatedById.has(node.currentId)) updatedById.set(node.currentId, node);
     }));
-  }, []);
+    let next = current;
+    for (const [nodeId, updatedNode] of updatedById) {
+      const previous = oldById.get(nodeId);
+      if (previous && (previous.content !== updatedNode.content || previous.xPos !== updatedNode.xPos || previous.yPos !== updatedNode.yPos)) {
+        next = updateForestNode(next.rootNode, next.detachedTrees, nodeId, (node) => ({
+          ...node,
+          content: updatedNode.content,
+          xPos: updatedNode.xPos,
+          yPos: updatedNode.yPos,
+        }));
+      }
+    }
+    if (next === current) next = { ...current, rootNode: updatedRoots[0] };
+    setForest(next);
+  }, [forest]);
   // Image State
   const [coverImage, setCoverImage] = useState(
     existingCoverImage !== "" ? existingCoverImage : ""

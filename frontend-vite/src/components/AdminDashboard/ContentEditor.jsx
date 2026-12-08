@@ -272,6 +272,8 @@ const ContentEditor = ({ contentType }) => {
         navigate(path);
       })
       .catch((error) => {
+        const subject = contentType === ContentTypeEnum.TREE ? "Tree was not saved." : "Changes were not saved.";
+        setErrorMessage(`${subject} ${error.response?.data?.error || "Please try again."}`);
         console.error("Failed to update item:", error);
       });
   };
@@ -320,6 +322,8 @@ const ContentEditor = ({ contentType }) => {
         navigate(path); // Redirect to the list view after creation
       })
       .catch((error) => {
+        const subject = contentType === ContentTypeEnum.TREE ? "Tree was not saved." : "Changes were not saved.";
+        setErrorMessage(`${subject} ${error.response?.data?.error || "Please try again."}`);
         console.error("Failed to create item:", error);
       });
   };

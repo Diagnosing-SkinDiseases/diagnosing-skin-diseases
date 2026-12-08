@@ -1,7 +1,7 @@
 import React from "react";
 import InternalLink from "../../Reusable/InternalLink";
 
-const NodeContentBox = ({ content, onBack, onNo, onYes, selectedNode }) => {
+const NodeContentBox = ({ content, onBack, onNo, onYes, selectedNode, canGoBack }) => {
   const toRelativeIfAbsolute = (url = "") => {
     if (!/^https?:\/\//i.test(url)) {
       return url;
@@ -67,7 +67,7 @@ const NodeContentBox = ({ content, onBack, onNo, onYes, selectedNode }) => {
         {/* {selectedNode?.parentId && ( */}
         <button
           className={
-            selectedNode?.parentId
+            canGoBack
               ? "ut-tree-content-button ut-tree-content-back"
               : "ut-tree-content-button ut-tree-content-back ut-hidden"
           }

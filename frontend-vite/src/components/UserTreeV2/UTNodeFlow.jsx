@@ -76,10 +76,12 @@ const NodeFlowInstance = ({ rootNode, setRootNode, existingMidOffsets }) => {
    * @returns {Object|undefined} - Returns the node object if found, otherwise returns undefined.
    */
   const findTreeNodeById = (rootNode, targetNodeId) => {
+    const visited = new Set();
     const _findTreeNodeById = (node) => {
-      if (node === undefined) {
+      if (!node || visited.has(node.currentId)) {
         return undefined;
       }
+      visited.add(node.currentId);
       if (node.currentId === targetNodeId) {
         return node;
       }
@@ -156,10 +158,12 @@ const NodeFlowInstance = ({ rootNode, setRootNode, existingMidOffsets }) => {
    * @private
    */
   const loadExistingTree = () => {
+    const visited = new Set();
     const _loadExistingTree = (node, type, maxCounter) => {
-      if (node === undefined) {
+      if (!node || visited.has(node.currentId)) {
         return maxCounter;
       }
+      visited.add(node.currentId);
 
       let currentNodeCounter = parseInt(node.currentId.match(/\d+/)[0]);
 
@@ -240,9 +244,11 @@ const NodeFlowInstance = ({ rootNode, setRootNode, existingMidOffsets }) => {
    */
   function flattenTree(tree) {
     const result = [];
+    const visited = new Set();
 
     function traverse(node) {
-      if (!node) return;
+      if (!node || visited.has(node.currentId)) return;
+      visited.add(node.currentId);
 
       // Add the current node to the result array
       result.push(node);
@@ -477,7 +483,8 @@ const NodeFlowInstance = ({ rootNode, setRootNode, existingMidOffsets }) => {
 
   const toBackNode = () => {
     if (selectedNode.parentId) {
-      setSelectedNode(findTreeNodeById(rootNode, selectedNode.parentId));
+      const primaryParent = findTreeNodeById(rootNode, selectedNode.parentId);
+      if (primaryParent) setSelectedNode(primaryParent);
     }
   };
 
@@ -511,6 +518,7 @@ const NodeFlowInstance = ({ rootNode, setRootNode, existingMidOffsets }) => {
       <NodeContentBox
         content={selectedNode.content}
         selectedNode={selectedNode}
+        canGoBack={Boolean(selectedNode?.parentId && findTreeNodeById(rootNode, selectedNode.parentId))}
         onNo={toNoNode}
         onYes={toYesNode}
         onBack={toBackNode}

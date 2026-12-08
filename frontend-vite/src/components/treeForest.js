@@ -1,30 +1,70 @@
 /** Rebuild the canonical root and disconnected subtree roots from stored rows. */
 export const buildTreeForest = (rows = []) => {
-  const byId = new Map(
-    rows.filter((row) => row?.currentId).map((row) => [row.currentId, { ...row }]),
-  );
+  const byId = new Map();
+  const rowSignature = (row) => JSON.stringify([
+    row.content, row.xPos, row.yPos, row.parentId ?? null,
+    row.yesChildId ?? null, row.noChildId ?? null,
+  ]);
+  for (const row of rows) {
+    if (!row?.currentId) continue;
+    const previous = byId.get(row.currentId);
+    if (previous && rowSignature(previous) !== rowSignature(row)) {
+      throw new Error(`Conflicting stored records for node ${row.currentId}`);
+    }
+    if (!previous) byId.set(row.currentId, { ...row });
+  }
 
   for (const node of byId.values()) {
     node.yesChild = [];
     node.noChild = [];
   }
 
-  for (const row of rows) {
+  const incoming = new Map([...byId.keys()].map((id) => [id, []]));
+  for (const row of byId.values()) {
     const node = byId.get(row.currentId);
+    if (row.yesChildId && row.yesChildId === row.noChildId) {
+      throw new Error(`Duplicate Yes/No connection from ${row.currentId}`);
+    }
     const yes = byId.get(row.yesChildId);
     const no = byId.get(row.noChildId);
+    if (row.yesChildId && !yes) throw new Error(`Missing node ${row.yesChildId} referenced by ${row.currentId}`);
+    if (row.noChildId && !no) throw new Error(`Missing node ${row.noChildId} referenced by ${row.currentId}`);
     if (node && yes) {
       node.yesChild = [yes];
-      if (yes.currentId !== "node0") yes.parentId = node.currentId;
+      incoming.get(yes.currentId).push(node.currentId);
     }
     if (node && no) {
       node.noChild = [no];
-      if (no.currentId !== "node0") no.parentId = node.currentId;
+      incoming.get(no.currentId).push(node.currentId);
     }
   }
 
-  const roots = [...byId.values()].filter((node) => node.parentId == null);
-  const root = byId.get("node0") || roots[0] || null;
+  for (const node of byId.values()) {
+    const parents = incoming.get(node.currentId).sort();
+    if (parents.length === 0 && node.parentId != null) {
+      throw new Error(`Node ${node.currentId} has a primary parent but no incoming connection`);
+    }
+    if (parents.length > 0 && !parents.includes(node.parentId)) {
+      throw new Error(`Invalid primary parent reference for node ${node.currentId}`);
+    }
+  }
+  const activeIds = new Set();
+  const completeIds = new Set();
+  const assertAcyclic = (node) => {
+    if (!node || completeIds.has(node.currentId)) return;
+    if (activeIds.has(node.currentId)) throw new Error(`Directed cycle detected at ${node.currentId}`);
+    activeIds.add(node.currentId);
+    assertAcyclic(node.yesChild[0]);
+    assertAcyclic(node.noChild[0]);
+    activeIds.delete(node.currentId);
+    completeIds.add(node.currentId);
+  };
+  byId.forEach(assertAcyclic);
+  const roots = [...byId.values()].filter((node) => incoming.get(node.currentId).length === 0);
+  const root = byId.get("node0") || [...roots].sort((a, b) => a.currentId.localeCompare(b.currentId))[0] || null;
+  if (root && incoming.get(root.currentId).length > 0) {
+    throw new Error("The canonical root cannot have an incoming connection");
+  }
   const reachable = new Set();
   const markReachable = (node) => {
     if (!node || reachable.has(node.currentId)) return;
@@ -54,21 +94,129 @@ const childArray = (node, branch) => {
 
 export const getForestNodes = (rootNode, detachedTrees = []) => {
   const nodes = [];
-  const seen = new Set();
+  const byId = new Map();
+  const active = new Set();
+  const signature = (node) => JSON.stringify([
+    node.content, node.xPos, node.yPos, node.parentId ?? null,
+    childValue(node, "yes")?.currentId ?? null,
+    childValue(node, "no")?.currentId ?? null,
+  ]);
   const visit = (node) => {
     if (!node) return;
     if (!node.currentId) throw new Error("A forest node is missing currentId");
-    if (seen.has(node.currentId)) {
-      throw new Error(`Duplicate or cyclic forest node: ${node.currentId}`);
+    if (active.has(node.currentId)) throw new Error(`Directed cycle detected at ${node.currentId}`);
+    const previous = byId.get(node.currentId);
+    if (previous) {
+      if (signature(previous) !== signature(node)) {
+        throw new Error(`Conflicting records for forest node ${node.currentId}`);
+      }
+      active.add(node.currentId);
+      visit(childValue(node, "yes"));
+      visit(childValue(node, "no"));
+      active.delete(node.currentId);
+      return;
     }
-    seen.add(node.currentId);
+    byId.set(node.currentId, node);
     nodes.push(node);
+    active.add(node.currentId);
     visit(childValue(node, "yes"));
     visit(childValue(node, "no"));
+    active.delete(node.currentId);
   };
   visit(rootNode);
   detachedTrees.forEach(visit);
   return nodes;
+};
+
+const graphFromNodes = (nodes, canonicalRootId) => {
+  const registry = new Map(nodes.map((node) => [node.currentId, {
+    ...node,
+    yesChild: [],
+    noChild: [],
+  }]));
+  const incoming = new Map([...registry.keys()].map((id) => [id, []]));
+  for (const node of nodes) {
+    const copy = registry.get(node.currentId);
+    for (const branch of ["yes", "no"]) {
+      const child = childValue(node, branch);
+      if (!child) continue;
+      const target = registry.get(child.currentId);
+      if (!target) throw new Error(`Missing graph destination ${child.currentId}`);
+      copy[`${branch}Child`] = [target];
+      incoming.get(child.currentId).push(node.currentId);
+    }
+  }
+  for (const node of registry.values()) {
+    const parents = incoming.get(node.currentId).sort();
+    if (!parents.length) node.parentId = null;
+    else if (!parents.includes(node.parentId)) node.parentId = parents[0];
+  }
+  const rootNode = registry.get(canonicalRootId) || null;
+  const detachedTrees = [...registry.values()].filter(
+    (node) => node.currentId !== canonicalRootId && incoming.get(node.currentId).length === 0,
+  );
+  return { rootNode, detachedTrees };
+};
+
+export const updateForestNode = (rootNode, detachedTrees, targetId, update) => {
+  const nodes = getForestNodes(rootNode, detachedTrees);
+  if (!nodes.some((node) => node.currentId === targetId)) return { rootNode, detachedTrees };
+  return graphFromNodes(nodes.map((node) => node.currentId === targetId ? update(node) : node), rootNode?.currentId);
+};
+
+const reachableIds = (rootNode) => {
+  const reachable = new Set();
+  const visit = (node) => {
+    if (!node || reachable.has(node.currentId)) return;
+    reachable.add(node.currentId);
+    visit(childValue(node, "yes"));
+    visit(childValue(node, "no"));
+  };
+  visit(rootNode);
+  return reachable;
+};
+
+const wouldCreateCycle = (nodes, sourceId, targetId) => {
+  const byId = new Map(nodes.map((node) => [node.currentId, node]));
+  const visited = new Set();
+  const visit = (node) => {
+    if (!node || visited.has(node.currentId)) return false;
+    if (node.currentId === sourceId) return true;
+    visited.add(node.currentId);
+    return visit(childValue(node, "yes")) || visit(childValue(node, "no"));
+  };
+  return visit(byId.get(targetId));
+};
+
+export const connectForestNodes = (rootNode, detachedTrees, sourceId, targetId, branch) => {
+  if (!["yes", "no"].includes(branch) || sourceId === targetId) return null;
+  const nodes = getForestNodes(rootNode, detachedTrees);
+  const source = nodes.find((node) => node.currentId === sourceId);
+  const target = nodes.find((node) => node.currentId === targetId);
+  if (!source || !target || targetId === rootNode?.currentId || childValue(source, branch)) return null;
+  if (["yes", "no"].some((b) => childValue(source, b)?.currentId === targetId)) return null;
+  if (wouldCreateCycle(nodes, sourceId, targetId)) return null;
+  const updated = nodes.map((node) => node.currentId === sourceId
+    ? { ...node, [`${branch}Child`]: [{ currentId: targetId }] }
+    : node);
+  const targetParents = nodes.flatMap((node) => ["yes", "no"]
+    .filter((b) => childValue(node, b)?.currentId === targetId).map(() => node.currentId));
+  const primaryParentId = target.parentId ?? sourceId;
+  return graphFromNodes(updated.map((node) => node.currentId === targetId
+    ? { ...node, parentId: targetParents.includes(primaryParentId) ? primaryParentId : sourceId }
+    : node), rootNode?.currentId);
+};
+
+export const addForestChild = (rootNode, detachedTrees, sourceId, newNode, branch) => {
+  if (!newNode?.currentId || !["yes", "no"].includes(branch)) return null;
+  const nodes = getForestNodes(rootNode, detachedTrees);
+  const source = nodes.find((node) => node.currentId === sourceId);
+  if (!source || nodes.some((node) => node.currentId === newNode.currentId) || childValue(source, branch)) return null;
+  const addition = { ...newNode, parentId: sourceId, yesChild: [], noChild: [] };
+  const updated = nodes.map((node) => node.currentId === sourceId
+    ? { ...node, [`${branch}Child`]: [{ currentId: addition.currentId }] }
+    : node);
+  return graphFromNodes([...updated, addition], rootNode?.currentId);
 };
 
 export const reconcileFlowNodes = (flowNodes, rootNode, detachedTrees = []) => {
@@ -127,83 +275,115 @@ export const reconcileFlowEdges = (flowEdges, rootNode, detachedTrees = []) => {
   return nextEdges;
 };
 
-const normalizeSubtree = (node) => {
-  if (!node) return null;
-  return {
-    ...node,
-    yesChild: childArray(node, "yes").map(normalizeSubtree),
-    noChild: childArray(node, "no").map(normalizeSubtree),
-  };
+/** Remove one directed edge while retaining every node and unrelated edge. */
+export const removeIncomingConnection = (rootNode, detachedTrees = [], sourceId, targetId, branch) => {
+  if (!rootNode || !["yes", "no"].includes(branch) || targetId === rootNode.currentId) {
+    return { changed: false, rootNode, detachedTrees };
+  }
+  const nodes = getForestNodes(rootNode, detachedTrees);
+  const source = nodes.find((node) => node.currentId === sourceId);
+  const target = nodes.find((node) => node.currentId === targetId);
+  if (!source || !target || childValue(source, branch)?.currentId !== targetId) {
+    return { changed: false, rootNode, detachedTrees };
+  }
+  const beforeIds = nodes.map((node) => node.currentId).sort();
+  const afterRemoving = nodes.map((node) => node.currentId === sourceId
+    ? { ...node, [`${branch}Child`]: [] }
+    : node);
+  const remainingParents = afterRemoving.flatMap((node) => ["yes", "no"]
+    .filter((b) => childValue(node, b)?.currentId === targetId).map(() => node.currentId));
+  let primaryParentId = target.parentId;
+  if (!remainingParents.includes(primaryParentId)) {
+    const interim = graphFromNodes(afterRemoving, rootNode.currentId);
+    const publicIds = reachableIds(interim.rootNode);
+    primaryParentId = [...remainingParents].sort((a, b) =>
+      Number(publicIds.has(b)) - Number(publicIds.has(a)) || a.localeCompare(b),
+    )[0] ?? null;
+  }
+  const nextNodes = afterRemoving.map((node) => node.currentId === targetId
+    ? { ...node, parentId: primaryParentId }
+    : node);
+  let result = graphFromNodes(nextNodes, rootNode.currentId);
+  const publiclyReachable = reachableIds(result.rootNode);
+  const resultNodes = getForestNodes(result.rootNode, result.detachedTrees);
+  const repaired = resultNodes.map((node) => {
+    if (!publiclyReachable.has(node.currentId) || !node.parentId || publiclyReachable.has(node.parentId)) return node;
+    const reachableParents = resultNodes.flatMap((parent) => ["yes", "no"]
+      .filter((b) => childValue(parent, b)?.currentId === node.currentId && publiclyReachable.has(parent.currentId))
+      .map(() => parent.currentId));
+    return { ...node, parentId: [...reachableParents].sort()[0] ?? node.parentId };
+  });
+  result = graphFromNodes(repaired, rootNode.currentId);
+  const afterIds = getForestNodes(result.rootNode, result.detachedTrees).map((node) => node.currentId).sort();
+  if (beforeIds.length !== afterIds.length || beforeIds.some((id, index) => id !== afterIds[index])) {
+    throw new Error("Removing an incoming connection must conserve all node IDs");
+  }
+  return { changed: true, ...result };
 };
 
-/** Atomically split a connected subtree into a detached forest component. */
+/** Compatibility wrapper: remove the selected node's designated primary edge. */
 export const detachSubtreeFromForest = (rootNode, detachedTrees = [], targetId) => {
-  if (!rootNode || !targetId || targetId === rootNode.currentId) {
-    return { changed: false, rootNode, detachedTrees };
-  }
-  const forestNodes = getForestNodes(rootNode, detachedTrees);
-  const subtree = forestNodes.find((node) => node.currentId === targetId);
-  if (!subtree || subtree.parentId == null) {
-    return { changed: false, rootNode, detachedTrees };
-  }
-  const parent = forestNodes.find((node) => node.currentId === subtree.parentId);
-  if (!parent) return { changed: false, rootNode, detachedTrees };
-  const isLinkedToParent = ["yes", "no"].some((branch) =>
-    childArray(parent, branch).some((child) => child.currentId === targetId),
-  );
-  if (!isLinkedToParent) return { changed: false, rootNode, detachedTrees };
-
-  const beforeIds = getForestNodes(rootNode, detachedTrees).map((node) => node.currentId).sort();
-  const remove = (node) => {
-    if (!node) return null;
-    if (node.currentId === targetId) return null;
-    return {
-      ...node,
-      yesChild: childArray(node, "yes").map(remove).filter(Boolean),
-      noChild: childArray(node, "no").map(remove).filter(Boolean),
-    };
-  };
-  const nextRoot = remove(rootNode);
-  const nextDetached = detachedTrees.map(remove).filter(Boolean);
-  nextDetached.push({ ...normalizeSubtree(subtree), parentId: null });
-  const afterIds = getForestNodes(nextRoot, nextDetached).map((node) => node.currentId).sort();
-  if (beforeIds.length !== afterIds.length || beforeIds.some((id, index) => id !== afterIds[index])) {
-    throw new Error("Detachment must conserve the forest node IDs");
-  }
-  return { changed: true, rootNode: nextRoot, detachedTrees: nextDetached };
+  const target = getForestNodes(rootNode, detachedTrees).find((node) => node.currentId === targetId);
+  if (!target || target.parentId == null) return { changed: false, rootNode, detachedTrees };
+  const parent = getForestNodes(rootNode, detachedTrees).find((node) => node.currentId === target.parentId);
+  const branch = ["yes", "no"].find((candidate) => childValue(parent, candidate)?.currentId === targetId);
+  if (!branch) return { changed: false, rootNode, detachedTrees };
+  return removeIncomingConnection(rootNode, detachedTrees, parent.currentId, targetId, branch);
 };
 
-/** Attach one detached subtree root to an available Yes/No branch. */
+/** Compatibility name retained for callers that reconnect forest components. */
 export const attachDetachedSubtree = (rootNode, detachedTrees = [], sourceId, targetId, branch) => {
-  if (!rootNode || !["yes", "no"].includes(branch) || sourceId === targetId) return null;
-  const source = getForestNodes(rootNode, detachedTrees).find((node) => node.currentId === sourceId);
-  const target = detachedTrees.find((node) => node.currentId === targetId);
-  if (!source || !target || targetId === rootNode.currentId || target.parentId != null) return null;
-  if (childValue(source, branch)) return null;
-  const targetIds = new Set(getForestNodes(target, []).map((node) => node.currentId));
-  if (targetIds.has(sourceId)) return null;
+  return connectForestNodes(rootNode, detachedTrees, sourceId, targetId, branch);
+};
 
-  const insert = (node) => {
-    if (!node) return null;
-    const yes = childArray(node, "yes");
-    const no = childArray(node, "no");
-    if (node.currentId === sourceId) {
-      return {
-        ...node,
-        yesChild: branch === "yes" ? [{ ...normalizeSubtree(target), parentId: sourceId }] : yes.map(insert),
-        noChild: branch === "no" ? [{ ...normalizeSubtree(target), parentId: sourceId }] : no.map(insert),
-      };
-    }
-    return { ...node, yesChild: yes.map(insert), noChild: no.map(insert) };
-  };
-  const nextRoot = insert(rootNode);
-  const nextDetached = detachedTrees.filter((node) => node.currentId !== targetId).map(insert);
-  const beforeIds = getForestNodes(rootNode, detachedTrees).map((node) => node.currentId).sort();
-  const afterIds = getForestNodes(nextRoot, nextDetached).map((node) => node.currentId).sort();
-  if (beforeIds.length !== afterIds.length || beforeIds.some((id, index) => id !== afterIds[index])) {
-    throw new Error("Reconnection must conserve the forest node IDs");
+/** Delete a node and descendants owned only by it, preserving shared descendants. */
+export const deleteForestNode = (rootNode, detachedTrees = [], targetId) => {
+  if (!rootNode || targetId === rootNode.currentId) return null;
+  const nodes = getForestNodes(rootNode, detachedTrees);
+  if (!nodes.some((node) => node.currentId === targetId)) return null;
+  const byId = new Map(nodes.map((node) => [node.currentId, node]));
+  const parents = new Map(nodes.map((node) => [node.currentId, []]));
+  for (const node of nodes) for (const branch of ["yes", "no"]) {
+    const child = childValue(node, branch);
+    if (child) parents.get(child.currentId).push(node.currentId);
   }
-  return { rootNode: nextRoot, detachedTrees: nextDetached };
+  const deleted = new Set([targetId]);
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const id of [...deleted]) {
+      const node = byId.get(id);
+      for (const branch of ["yes", "no"]) {
+        const child = childValue(node, branch);
+        if (child && !deleted.has(child.currentId) && parents.get(child.currentId).every((parentId) => deleted.has(parentId))) {
+          deleted.add(child.currentId);
+          changed = true;
+        }
+      }
+    }
+  }
+  let survivors = nodes.filter((node) => !deleted.has(node.currentId)).map((node) => ({
+    ...node,
+    yesChild: deleted.has(childValue(node, "yes")?.currentId) ? [] : childArray(node, "yes"),
+    noChild: deleted.has(childValue(node, "no")?.currentId) ? [] : childArray(node, "no"),
+  }));
+  const incoming = new Map(survivors.map((node) => [node.currentId, []]));
+  for (const node of survivors) for (const branch of ["yes", "no"]) {
+    const child = childValue(node, branch);
+    if (child) incoming.get(child.currentId).push(node.currentId);
+  }
+  const temp = graphFromNodes(survivors, rootNode.currentId);
+  const publicIds = reachableIds(temp.rootNode);
+  survivors = survivors.map((node) => {
+    const parentsLeft = incoming.get(node.currentId);
+    if (parentsLeft.includes(node.parentId)) return node;
+    const promoted = [...parentsLeft].sort((a, b) =>
+      Number(publicIds.has(b)) - Number(publicIds.has(a)) || a.localeCompare(b),
+    )[0] ?? null;
+    return { ...node, parentId: promoted };
+  });
+  const result = graphFromNodes(survivors, rootNode.currentId);
+  return { ...result, deletedNodeIds: deleted };
 };
 
 export const removeFlowEdgeById = (edges, edgeId) => edges.filter((edge) => edge.id !== edgeId);
@@ -242,6 +422,9 @@ export const serializeEditorForest = ({
 }) => {
   const serialize = (node) => {
     if (!node) return null;
+    const nodeData = { ...node };
+    delete nodeData.yesChildId;
+    delete nodeData.noChildId;
     const yesChild = Array.isArray(node.yesChild)
       ? node.yesChild[0]
       : node.yesChild;
@@ -249,7 +432,7 @@ export const serializeEditorForest = ({
       ? node.noChild[0]
       : node.noChild;
     return {
-      ...node,
+      ...nodeData,
       yesChild: serialize(yesChild),
       noChild: serialize(noChild),
     };
@@ -281,7 +464,9 @@ export const buildAdminFlowGraph = (
   for (const node of forestNodes) {
     for (const branch of ["yes", "no"]) {
       const child = childValue(node, branch);
-      if (child) branchByChildId.set(child.currentId, branch);
+      if (child && (child.parentId === node.currentId || !branchByChildId.has(child.currentId))) {
+        branchByChildId.set(child.currentId, branch);
+      }
     }
   }
 

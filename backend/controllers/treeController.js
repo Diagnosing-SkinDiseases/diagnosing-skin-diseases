@@ -112,53 +112,97 @@ const deleteTree = async (req, res) => {
 // Helper functions
 const flattenAndValidateForest = (canonicalRoot, detachedRoots = []) => {
   const rows = [];
-  const seen = new Set();
-  const visit = (node, expectedParentId) => {
+  const recordById = new Map();
+  const active = new Set();
+  const getChild = (value, nodeId, branch) => {
+    if (Array.isArray(value)) {
+      if (value.length > 1) throw new Error(`Node ${nodeId} has more than one ${branch} destination`);
+      return value[0] || null;
+    }
+    return value || null;
+  };
+  const visit = (node) => {
     if (!node) return;
-    if (!node.currentId || seen.has(node.currentId)) {
-      throw new Error(`Invalid or duplicate node ID: ${node.currentId || "(missing)"}`);
-    }
-    if (node.parentId != null && node.parentId !== expectedParentId) {
-      throw new Error(`Invalid parent reference for node ${node.currentId}`);
-    }
-    seen.add(node.currentId);
-    const yes = node.yesChild || null;
-    const no = node.noChild || null;
-    rows.push({
+    if (!node.currentId) throw new Error("Invalid or duplicate node ID: (missing)");
+    if (active.has(node.currentId)) throw new Error(`Directed cycle detected at ${node.currentId}`);
+    const yes = getChild(node.yesChild, node.currentId, "Yes");
+    const no = getChild(node.noChild, node.currentId, "No");
+    const row = {
       currentId: node.currentId,
-      parentId: expectedParentId,
+      parentId: node.parentId ?? null,
       content: node.content,
       xPos: node.xPos,
       yPos: node.yPos,
       yesChildId: yes?.currentId || null,
       noChildId: no?.currentId || null,
-    });
-    visit(yes, node.currentId);
-    visit(no, node.currentId);
+    };
+    const existing = recordById.get(node.currentId);
+    if (existing) {
+      if (JSON.stringify(existing) !== JSON.stringify(row)) {
+        throw new Error(`Conflicting duplicate node record: ${node.currentId}`);
+      }
+      active.add(node.currentId);
+      visit(yes);
+      visit(no);
+      active.delete(node.currentId);
+      return;
+    }
+    recordById.set(node.currentId, row);
+    rows.push(row);
+    active.add(node.currentId);
+    visit(yes);
+    visit(no);
+    active.delete(node.currentId);
   };
   if (!canonicalRoot) throw new Error("A canonical root node is required");
-  visit(canonicalRoot, null);
+  visit(canonicalRoot);
   for (const detachedRoot of detachedRoots) {
     if (detachedRoot?.parentId != null) {
       throw new Error(`Detached root ${detachedRoot.currentId} must have no parent`);
     }
-    visit(detachedRoot, null);
+    visit(detachedRoot);
   }
 
-  const byId = new Map(rows.map((node) => [node.currentId, node]));
-  const parentCounts = new Map();
+  const rowsById = new Map(rows.map((node) => [node.currentId, node]));
+  const incoming = new Map(rows.map((node) => [node.currentId, []]));
   for (const node of rows) {
+    if (node.yesChildId && node.yesChildId === node.noChildId) {
+      throw new Error(`Duplicate Yes/No connection from ${node.currentId}`);
+    }
     for (const childId of [node.yesChildId, node.noChildId].filter(Boolean)) {
-      const child = byId.get(childId);
-      if (!child || child.parentId !== node.currentId) {
+      const child = rowsById.get(childId);
+      if (!child) {
         throw new Error(`Invalid child relationship from ${node.currentId} to ${childId}`);
       }
-      parentCounts.set(childId, (parentCounts.get(childId) || 0) + 1);
+      incoming.get(childId).push(node.currentId);
     }
   }
-  if (rows.some((node) => (parentCounts.get(node.currentId) || 0) > 1)) {
-    throw new Error("A node cannot have more than one parent");
+  for (const node of rows) {
+    const parents = incoming.get(node.currentId);
+    if (node.currentId === canonicalRoot.currentId && parents.length) {
+      throw new Error("The canonical root cannot have an incoming connection");
+    }
+    if (parents.length === 0 && node.parentId != null) {
+      throw new Error(`Node ${node.currentId} has a primary parent but no incoming connection`);
+    }
+    if (parents.length > 0 && !parents.includes(node.parentId)) {
+      throw new Error(`Invalid primary parent reference for node ${node.currentId}`);
+    }
   }
+
+  const activeIds = new Set();
+  const completeIds = new Set();
+  const checkCycle = (id) => {
+    if (activeIds.has(id)) throw new Error(`Directed cycle detected at ${id}`);
+    if (completeIds.has(id)) return;
+    activeIds.add(id);
+    const node = rowsById.get(id);
+    if (node.yesChildId) checkCycle(node.yesChildId);
+    if (node.noChildId) checkCycle(node.noChildId);
+    activeIds.delete(id);
+    completeIds.add(id);
+  };
+  rows.forEach((node) => checkCycle(node.currentId));
   return rows;
 };
 
