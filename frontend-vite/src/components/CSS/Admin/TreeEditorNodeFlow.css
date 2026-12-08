@@ -136,6 +136,16 @@
     margin-left: 0.5em;
 }
 
+.tree-flow-detach-btn {
+    border: 1px solid #9b3b3b;
+    color: #7b2525;
+}
+
+.tree-flow-detach-btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
 .tree-flow-link-output {
     cursor: pointer;
     user-select: none;

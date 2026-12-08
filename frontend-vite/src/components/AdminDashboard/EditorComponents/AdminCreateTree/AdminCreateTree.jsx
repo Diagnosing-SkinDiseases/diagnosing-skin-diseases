@@ -1,11 +1,12 @@
 import "bootstrap/dist/css/bootstrap.min.css";
 import React from "react";
 import "./styles/AdminCreateTrees.css";
-import { useState, useEffect } from "react";
+import { useState, useEffect, useCallback } from "react";
 import EditTreeTitle from "./EditTreeTitle";
 import NodeFlow from "./NodeFlow/NodeFlow";
 import ArticleCover from "./ArticleCover";
 import AboutLink from "./AboutLink";
+import { serializeEditorForest } from "../../../treeForest";
 
 /**
  * AdminCreateTree component allows creating or editing a decision tree in the admin panel.
@@ -19,6 +20,7 @@ import AboutLink from "./AboutLink";
  */
 const AdminCreateTree = ({
   existingTree,
+  detachedTrees: initialDetachedTrees = [],
   existingTitle,
   existingCoverImage,
   existingAboutLink,
@@ -30,20 +32,25 @@ const AdminCreateTree = ({
   const [title, setTitle] = useState(existingTitle !== "" ? existingTitle : "");
 
   // Node State
-  const [rootNode, setRootNode] = useState(
-    existingTree !== null
-      ? existingTree
-      : {
-          currentId: "node0",
-          content: "",
-          parentId: null,
-          noChild: [],
-          yesChild: [],
-          xPos: 0,
-          yPos: 0,
-        }
-  );
-
+  const [forest, setForest] = useState(() => ({
+    rootNode: existingTree ?? {
+      currentId: "node0",
+      content: "",
+      parentId: null,
+      noChild: [],
+      yesChild: [],
+      xPos: 0,
+      yPos: 0,
+    },
+    detachedTrees: initialDetachedTrees,
+  }));
+  const { rootNode, detachedTrees } = forest;
+  const setRootNode = useCallback((update) => {
+    setForest((current) => ({
+      ...current,
+      rootNode: typeof update === "function" ? update(current.rootNode) : update,
+    }));
+  }, []);
   // Image State
   const [coverImage, setCoverImage] = useState(
     existingCoverImage !== "" ? existingCoverImage : ""
@@ -55,45 +62,20 @@ const AdminCreateTree = ({
   );
 
   useEffect(() => {
-    /**
-     * Recursively flattens the tree structure.
-     * @param {Object} node - The current node being processed.
-     * @returns {Object|null} - Returns the flattened node.
-     */
-    function flattenAllNodes(node) {
-      if (!node) {
-        return null;
-      }
-
-      const flattenedNode = {
-        ...node,
-        yesChild:
-          node.yesChild && node.yesChild.length > 0
-            ? flattenAllNodes(node.yesChild[0])
-            : null,
-        noChild:
-          node.noChild && node.noChild.length > 0
-            ? flattenAllNodes(node.noChild[0])
-            : null,
-      };
-
-      return flattenedNode;
-    }
-
-    let treePayload = flattenAllNodes(rootNode);
-
-    let payload = {
+    const payload = serializeEditorForest({
+      rootNode,
+      detachedTrees,
       name: title,
-      nodeTree: treePayload,
-      coverImage: coverImage,
-      aboutLink: aboutLink,
-      existingMidOffsets: existingMidOffsets,
+      coverImage,
+      aboutLink,
+      existingMidOffsets,
       status: "published",
-    };
+    });
     setTreePayload(payload);
   }, [
     title,
     rootNode,
+    detachedTrees,
     coverImage,
     aboutLink,
     existingMidOffsets,
@@ -124,6 +106,8 @@ const AdminCreateTree = ({
           <NodeFlow
             rootNode={rootNode}
             setRootNode={setRootNode}
+            setForest={setForest}
+            detachedTrees={detachedTrees}
             existingMidOffsets={existingMidOffsets}
             setExistingMidOffsets={setExistingMidOffsets}
           ></NodeFlow>

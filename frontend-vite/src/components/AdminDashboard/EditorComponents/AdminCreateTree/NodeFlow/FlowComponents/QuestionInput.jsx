@@ -275,7 +275,7 @@ function QuestionInput({
       return noResult || yesResult;
     };
 
-    return _findNodeById(rootNode);
+    return _findNodeById(rootNode) || (restData.detachedTrees || []).map(_findNodeById).find(Boolean);
   };
 
   /*
@@ -340,7 +340,7 @@ function QuestionInput({
    * Root nodes do not expose an inbound
    * connection handle.
    */
-  const inboundAvailable = nodeType !== "root" && isConnectable !== false;
+  const inboundAvailable = nodeType === "detached" && isConnectable !== false;
 
   /*
    * OUTBOUND HANDLES

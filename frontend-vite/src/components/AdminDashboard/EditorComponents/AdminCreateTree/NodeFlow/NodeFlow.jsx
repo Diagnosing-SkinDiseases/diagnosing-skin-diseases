@@ -19,6 +19,15 @@ import DetailedEdge from "./FlowComponents/DetailedEdge";
 import HeightControls from "./FlowComponents/HeightControls";
 import LengthControls from "./FlowComponents/LengthControls";
 import AngleControls from "./FlowComponents/AngleControls";
+import {
+  attachDetachedSubtree,
+  buildAdminFlowGraph,
+  detachSubtreeFromForest,
+  getForestNodes,
+  reconcileFlowNodes,
+  reconcileFlowEdges,
+  removeFlowEdgeById,
+} from "../../../../treeForest";
 
 const nodeTypes = { questionInput: QuestionInput };
 
@@ -29,7 +38,7 @@ const flowKey = "example-flow";
 const DEFAULT_NEW_NODE_HEIGHT = 350;
 const DEFAULT_NEW_NODE_X_OFFSET = 200;
 
-const findTreeNodeById = (rootNode, targetNodeId) => {
+const findNodeInForest = (rootNode, targetNodeId, detachedRoots = []) => {
   const find = (node) => {
     if (node === undefined || node === null) {
       return undefined;
@@ -39,18 +48,20 @@ const findTreeNodeById = (rootNode, targetNodeId) => {
       return node;
     }
 
-    const noResult = find(node.noChild[0]);
-    const yesResult = find(node.yesChild[0]);
+    const noResult = find(node.noChild?.[0]);
+    const yesResult = find(node.yesChild?.[0]);
 
     return noResult || yesResult;
   };
 
-  return find(rootNode);
+  return find(rootNode) || detachedRoots.map(find).find(Boolean);
 };
 
 const NodeFlow = ({
   rootNode,
   setRootNode,
+  setForest,
+  detachedTrees,
   existingMidOffsets,
   setExistingMidOffsets,
 }) => {
@@ -67,6 +78,8 @@ const NodeFlow = ({
         <NodeFlowInstance
           rootNode={rootNode}
           setRootNode={setRootNode}
+          setForest={setForest}
+          detachedTrees={detachedTrees}
           existingMidOffsets={existingMidOffsets}
           setExistingMidOffsets={setExistingMidOffsets}
         />
@@ -78,6 +91,8 @@ const NodeFlow = ({
 const NodeFlowInstance = ({
   rootNode,
   setRootNode,
+  setForest,
+  detachedTrees = [],
   existingMidOffsets,
   setExistingMidOffsets,
 }) => {
@@ -87,14 +102,18 @@ const NodeFlowInstance = ({
    * ============================================================
    */
 
-  const [nodes, setNodes, onNodesChange] = useNodesState([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState([]);
+  const [initialGraph] = useState(() =>
+    buildAdminFlowGraph(rootNode, detachedTrees, existingMidOffsets),
+  );
+  const [nodes, setNodes, onNodesChange] = useNodesState(initialGraph.nodes);
+  const [edges, setEdges, onEdgesChange] = useEdgesState(initialGraph.edges);
+  const [idCounter, setIdCounter] = useState(initialGraph.idCounter);
 
-  const [dataLoaded, setDataLoaded] = useState(false);
-  const [idCounter, setIdCounter] = useState(0);
+  const findTreeNodeById = (_rootNode, targetNodeId) =>
+    findNodeInForest(rootNode, targetNodeId, detachedTrees);
 
   const [selectedNode, setSelectedNode] = useState(
-    findTreeNodeById(rootNode, "node0"),
+    findTreeNodeById(rootNode, rootNode?.currentId),
   );
 
   const [canvasKey, setCanvasKey] = useState(0);
@@ -128,32 +147,12 @@ const NodeFlowInstance = ({
    */
 
   useEffect(() => {
-    setNodes([]);
-    setIdCounter(loadExistingTree());
-    setDataLoaded(true);
-  }, []);
+    setNodes((current) => reconcileFlowNodes(current, rootNode, detachedTrees));
+  }, [rootNode, detachedTrees]);
 
   useEffect(() => {
-    if (dataLoaded) {
-      setNodes((nds) => {
-        const filtered = nds.filter((flowNode) => {
-          const keepIds = flattenTree(rootNode).map((node) => node.currentId);
-
-          return keepIds.includes(flowNode.id);
-        });
-
-        return filtered;
-      });
-
-      const filtered = loadedNodes.filter((flowNode) => {
-        const keepIds = flattenTree(rootNode).map((node) => node.currentId);
-
-        return keepIds.includes(flowNode.id);
-      });
-
-      setNodes(filtered);
-    }
-  }, [rootNode, dataLoaded]);
+    setEdges((current) => reconcileFlowEdges(current, rootNode, detachedTrees));
+  }, [rootNode, detachedTrees]);
 
   function findEdgeByNodes(edges, currentNodeId, parentNodeId) {
     return (
@@ -192,97 +191,6 @@ const NodeFlowInstance = ({
     return match?.midOffset || { x: 0, y: 0 };
   };
 
-  /*
-   * ============================================================
-   * CONVERT SAVED TREE TO REACT FLOW
-   * ============================================================
-   */
-
-  const loadExistingTree = () => {
-    const load = (node, type, maxCounter) => {
-      if (node === undefined) {
-        return maxCounter;
-      }
-
-      let currentNodeCounter = parseInt(node.currentId.match(/\d+/)[0]);
-
-      if (currentNodeCounter + 1 > maxCounter) {
-        maxCounter = currentNodeCounter + 1;
-      }
-
-      let formattedNode = {
-        id: node.currentId,
-        type: "questionInput",
-        position: {
-          x: node.xPos,
-          y: node.yPos,
-        },
-        data: {
-          getNodeId: getNodeId,
-          nodeHeight: 0,
-          nodeType: type,
-          content: node.content,
-        },
-      };
-
-      if (node.yesChild[0]) {
-        let edgeIdYes = `edge_${node.currentId}_${node.yesChild[0].currentId}`;
-
-        let formattedEdge = {
-          id: edgeIdYes,
-          source: node.currentId,
-          target: node.yesChild[0].currentId,
-          sourceHandle: "yes",
-          className: "ut-tree-flow-yes-edge",
-          type: "detailed",
-          data: {
-            sourceHandle: "yes",
-            admin: true,
-            midOffset: findMidOffset(edgeIdYes),
-            setExistingMidOffsets: setExistingMidOffsets,
-          },
-          selectable: false,
-        };
-
-        setEdges((eds) => eds.concat(formattedEdge));
-      }
-
-      if (node.noChild[0]) {
-        let edgeIdNo = `edge_${node.currentId}_${node.noChild[0].currentId}`;
-
-        let formattedEdge = {
-          id: edgeIdNo,
-          source: node.currentId,
-          target: node.noChild[0].currentId,
-          sourceHandle: "no",
-          className: "ut-tree-flow-no-edge",
-          type: "detailed",
-          data: {
-            sourceHandle: "no",
-            admin: true,
-            midOffset: findMidOffset(edgeIdNo),
-            setExistingMidOffsets: setExistingMidOffsets,
-          },
-          selectable: false,
-        };
-
-        setEdges((eds) => eds.concat(formattedEdge));
-      }
-
-      setNodes((nds) => nds.concat(formattedNode));
-
-      let noMax = load(node.noChild[0], "no", maxCounter);
-
-      let yesMax = load(node.yesChild[0], "yes", maxCounter);
-
-      return Math.max(noMax, yesMax);
-    };
-
-    let loadedCounter = load(rootNode, "root", 0);
-
-    return loadedCounter;
-  };
-
   const extractMidOffsets = (edges) => {
     return edges
       .filter((edge) => edge.data?.midOffset)
@@ -309,24 +217,7 @@ const NodeFlowInstance = ({
    */
 
   function flattenTree(tree) {
-    const result = [];
-
-    function traverse(node) {
-      if (!node) return;
-
-      result.push(node);
-
-      if (node.yesChild) {
-        node.yesChild.forEach(traverse);
-      }
-
-      if (node.noChild) {
-        node.noChild.forEach(traverse);
-      }
-    }
-
-    traverse(tree);
-    return result;
+    return getForestNodes(tree, tree === rootNode ? detachedTrees : []);
   }
 
   const generateNodeId = () => {
@@ -351,26 +242,23 @@ const NodeFlowInstance = ({
   }
 
   const updateNodeContent = (nodeIdToUpdate, newContent) => {
-    const updateContentRecursively = (node) => {
-      if (node.currentId === nodeIdToUpdate) {
-        return {
-          ...node,
-          content: newContent,
-        };
-      }
-
-      const updatedNoChild = node.noChild.map(updateContentRecursively);
-
-      const updatedYesChild = node.yesChild.map(updateContentRecursively);
-
+    const update = (node) => {
+      if (!node) return node;
       return {
         ...node,
-        noChild: updatedNoChild,
-        yesChild: updatedYesChild,
+        content: node.currentId === nodeIdToUpdate ? newContent : node.content,
+        noChild: (node.noChild || []).map(update),
+        yesChild: (node.yesChild || []).map(update),
       };
     };
-
-    setRootNode((prevRootNode) => updateContentRecursively(prevRootNode));
+    const nextForest = {
+      rootNode: update(rootNode),
+      detachedTrees: detachedTrees.map(update),
+    };
+    setForest(nextForest);
+    if (selectedNode?.currentId === nodeIdToUpdate) {
+      setSelectedNode(findNodeInForest(nextForest.rootNode, nodeIdToUpdate, nextForest.detachedTrees));
+    }
   };
 
   /*
@@ -383,13 +271,17 @@ const NodeFlowInstance = ({
 
   const [multiSelectList, setMultiSelectList] = useState([]);
 
+  const selectedIncomingEdges = selectedNode
+    ? edges.filter((edge) => edge.target === selectedNode.currentId)
+    : [];
   const incomingEdge =
-    selectedNode && !multiSelectOn && multiSelectList.length <= 1
-      ? edges.find(
-          (edge) =>
-            edge.target === selectedNode.currentId &&
-            (!selectedNode.parentId || edge.source === selectedNode.parentId),
-        )
+    selectedNode &&
+    selectedNode.currentId !== rootNode?.currentId &&
+    !multiSelectOn &&
+    multiSelectList.length === 0 &&
+    selectedIncomingEdges.length === 1 &&
+    selectedIncomingEdges[0].source === selectedNode.parentId
+      ? selectedIncomingEdges[0]
       : null;
 
   const resetSelectedArrowBend = () => {
@@ -412,12 +304,37 @@ const NodeFlowInstance = ({
     );
   };
 
+  const removeSelectedIncomingArrow = () => {
+    if (!incomingEdge || selectedNode.currentId === rootNode?.currentId) return;
+    const currentSelectedNode = findTreeNodeById(rootNode, selectedNode.currentId);
+    if (!currentSelectedNode) return;
+    const transition = detachSubtreeFromForest(rootNode, detachedTrees, selectedNode.currentId);
+    if (!transition.changed) return;
+    const detachedNode = findNodeInForest(
+      transition.rootNode,
+      selectedNode.currentId,
+      transition.detachedTrees,
+    );
+    setForest({
+      rootNode: transition.rootNode,
+      detachedTrees: transition.detachedTrees,
+    });
+    setEdges((current) => removeFlowEdgeById(current, incomingEdge.id));
+    setExistingMidOffsets((current) =>
+      (current || []).filter((item) => item.edgeId !== incomingEdge.id),
+    );
+    setNodes((current) => current.map((node) => node.id === selectedNode.currentId
+      ? { ...node, data: { ...node.data, nodeType: "detached" } }
+      : node));
+    setSelectedNode(detachedNode);
+  };
+
   const toggleMultiSelect = () => {
     setMultiSelectOn((prevState) => {
       if (!multiSelectOn) {
         setSelectedNode(null);
       } else {
-        setSelectedNode(findTreeNodeById(rootNode, "node0"));
+        setSelectedNode(findTreeNodeById(rootNode, rootNode?.currentId));
 
         setMultiSelectList([]);
       }
@@ -446,6 +363,7 @@ const NodeFlowInstance = ({
       savedXOffset,
       setSavedXOffset,
       rootNode,
+      detachedTrees,
       generateNode,
       generateNodeId,
       updateNodeContent,
@@ -471,55 +389,47 @@ const NodeFlowInstance = ({
    */
 
   const addYesChild = (targetNodeId, nodeToInsert) => {
-    const addYesChildToTarget = (node) => {
-      if (node.currentId === targetNodeId) {
-        return {
-          ...node,
-          yesChild: node.yesChild.concat(nodeToInsert),
-        };
-      } else if (node.noChild.length || node.yesChild.length) {
-        return {
-          ...node,
-          noChild: node.noChild.map(addYesChildToTarget),
-          yesChild: node.yesChild.map(addYesChildToTarget),
-        };
+    let inserted = false;
+    const add = (node) => {
+      if (!node) return node;
+      if (node.currentId === targetNodeId && !(node.yesChild || []).length) {
+        inserted = true;
+        return { ...node, yesChild: [{ ...nodeToInsert, parentId: node.currentId }] };
       }
-
-      return node;
+      return {
+        ...node,
+        noChild: (node.noChild || []).map(add),
+        yesChild: (node.yesChild || []).map(add),
+      };
     };
-
-    let newRootNode = addYesChildToTarget(rootNode);
-
-    setRootNode(newRootNode);
-
-    setSelectedNode(findTreeNodeById(newRootNode, selectedNode.currentId));
+    const nextRoot = add(rootNode);
+    const nextDetached = detachedTrees.map(add);
+    if (!inserted) return;
+    setForest({ rootNode: nextRoot, detachedTrees: nextDetached });
+    const selected = selectedNode && findNodeInForest(nextRoot, selectedNode.currentId, nextDetached);
+    if (selected) setSelectedNode(selected);
   };
 
   const addNoChild = (targetNodeId, nodeToInsert) => {
-    const addNoChildToTarget = (node) => {
-      if (node.currentId === targetNodeId) {
-        return {
-          ...node,
-          noChild: [...node.noChild, nodeToInsert],
-        };
+    let inserted = false;
+    const add = (node) => {
+      if (!node) return node;
+      if (node.currentId === targetNodeId && !(node.noChild || []).length) {
+        inserted = true;
+        return { ...node, noChild: [{ ...nodeToInsert, parentId: node.currentId }] };
       }
-
-      const updatedNoChild = node.noChild.map(addNoChildToTarget);
-
-      const updatedYesChild = node.yesChild.map(addNoChildToTarget);
-
       return {
         ...node,
-        noChild: updatedNoChild,
-        yesChild: updatedYesChild,
+        noChild: (node.noChild || []).map(add),
+        yesChild: (node.yesChild || []).map(add),
       };
     };
-
-    const updatedRootNode = addNoChildToTarget(rootNode);
-
-    setRootNode(updatedRootNode);
-
-    setSelectedNode(findTreeNodeById(updatedRootNode, selectedNode.currentId));
+    const nextRoot = add(rootNode);
+    const nextDetached = detachedTrees.map(add);
+    if (!inserted) return;
+    setForest({ rootNode: nextRoot, detachedTrees: nextDetached });
+    const selected = selectedNode && findNodeInForest(nextRoot, selectedNode.currentId, nextDetached);
+    if (selected) setSelectedNode(selected);
   };
 
   /*
@@ -529,39 +439,61 @@ const NodeFlowInstance = ({
    */
 
   const onConnect = useCallback(
-    (params) =>
-      setEdges((eds) => {
-        let edgeId = `edge_${params.source}_${params.target}`;
+    (params) => {
+      const source = findNodeInForest(rootNode, params.source, detachedTrees);
+      const target = findNodeInForest(rootNode, params.target, detachedTrees);
+      const handle = params.sourceHandle;
+      if (
+        !source ||
+        !target ||
+        source.currentId === target.currentId ||
+        target.currentId === rootNode?.currentId ||
+        target.parentId != null ||
+        !["yes", "no"].includes(handle) ||
+        edges.some((edge) => edge.target === target.currentId) ||
+        edges.some((edge) => edge.source === source.currentId && edge.sourceHandle === handle) ||
+        edges.some((edge) => edge.id === `edge_${source.currentId}_${target.currentId}`) ||
+        (handle === "yes" ? source.yesChild?.length : source.noChild?.length)
+      ) return;
 
-        const newEdge = {
-          id: edgeId,
-          source: params.source,
-          target: params.target,
-          sourceHandle: params.sourceHandle,
-          className:
-            params.sourceHandle === "no"
-              ? "ut-tree-flow-no-edge"
-              : "ut-tree-flow-yes-edge",
-          type: "detailed",
-          data: {
-            sourceHandle: params.sourceHandle,
-            admin: true,
-            midOffset: findMidOffset(edgeId),
-            setExistingMidOffsets: setExistingMidOffsets,
-          },
-          selectable: false,
-        };
-
-        if (params.sourceHandle === "no") {
-          addNoChild(params.source, findTreeNodeById(rootNode, params.target));
-        } else {
-          addYesChild(params.source, findTreeNodeById(rootNode, params.target));
-        }
-
-        return eds.concat(newEdge);
-      }),
-    [setEdges, rootNode],
+      const nextForest = attachDetachedSubtree(
+        rootNode,
+        detachedTrees,
+        source.currentId,
+        target.currentId,
+        handle,
+      );
+      if (!nextForest) return;
+      setForest(nextForest);
+      setNodes((current) => current.map((node) => node.id === target.currentId
+        ? { ...node, data: { ...node.data, nodeType: handle } }
+        : node));
+      setSelectedNode(findNodeInForest(nextForest.rootNode, target.currentId, nextForest.detachedTrees));
+      setEdges((current) => current.concat({
+        id: `edge_${source.currentId}_${target.currentId}`,
+        source: source.currentId,
+        target: target.currentId,
+        sourceHandle: handle,
+        className: handle === "no" ? "ut-tree-flow-no-edge" : "ut-tree-flow-yes-edge",
+        type: "detailed",
+        data: { sourceHandle: handle, admin: true, midOffset: { x: 0, y: 0 } },
+        selectable: false,
+      }));
+      setExistingMidOffsets((current) =>
+        (current || []).filter((item) => item.edgeId !== `edge_${source.currentId}_${target.currentId}`),
+      );
+    },
+    [rootNode, detachedTrees, edges, setForest, setNodes, setSelectedNode, setEdges, setExistingMidOffsets],
   );
+
+  const isValidConnection = useCallback((params) => {
+    const source = findNodeInForest(rootNode, params.source, detachedTrees);
+    const target = findNodeInForest(rootNode, params.target, detachedTrees);
+    const handle = params.sourceHandle;
+    if (!source || !target || source.currentId === target.currentId || target.currentId === rootNode?.currentId || target.parentId != null || !["yes", "no"].includes(handle)) return false;
+    if (edges.some((edge) => edge.target === target.currentId || (edge.source === source.currentId && edge.sourceHandle === handle) || edge.id === `edge_${source.currentId}_${target.currentId}`)) return false;
+    return !!attachDetachedSubtree(rootNode, detachedTrees, source.currentId, target.currentId, handle);
+  }, [rootNode, detachedTrees, edges]);
 
   /*
    * ============================================================
@@ -570,6 +502,7 @@ const NodeFlowInstance = ({
    */
 
   const deleteChild = () => {
+    if (!selectedNode || selectedNode.currentId === rootNode?.currentId) return;
     const deletedNodeIds = new Set();
 
     const collectDeletedNodeIds = (node) => {
@@ -578,8 +511,8 @@ const NodeFlowInstance = ({
       }
 
       deletedNodeIds.add(node.currentId);
-      node.noChild.forEach(collectDeletedNodeIds);
-      node.yesChild.forEach(collectDeletedNodeIds);
+      (node.noChild || []).forEach(collectDeletedNodeIds);
+      (node.yesChild || []).forEach(collectDeletedNodeIds);
     };
 
     collectDeletedNodeIds(findTreeNodeById(rootNode, selectedNode.currentId));
@@ -589,9 +522,9 @@ const NodeFlowInstance = ({
         return null;
       }
 
-      const updatedNoChild = node.noChild.map(deleteNodeRecursively);
+      const updatedNoChild = (node.noChild || []).map(deleteNodeRecursively);
 
-      const updatedYesChild = node.yesChild.map(deleteNodeRecursively);
+      const updatedYesChild = (node.yesChild || []).map(deleteNodeRecursively);
 
       return {
         ...node,
@@ -601,6 +534,9 @@ const NodeFlowInstance = ({
     };
 
     const updatedRootNode = deleteNodeRecursively(rootNode);
+    const updatedDetached = detachedTrees
+      .map(deleteNodeRecursively)
+      .filter(Boolean);
 
     setNodes((nds) => nds.filter((node) => !deletedNodeIds.has(node.id)));
     setEdges((eds) =>
@@ -609,10 +545,15 @@ const NodeFlowInstance = ({
           !deletedNodeIds.has(edge.source) && !deletedNodeIds.has(edge.target),
       ),
     );
-    setRootNode(updatedRootNode);
+    setForest({ rootNode: updatedRootNode, detachedTrees: updatedDetached });
+    const deletedEdgeIds = new Set(edges
+      .filter((edge) => deletedNodeIds.has(edge.source) || deletedNodeIds.has(edge.target))
+      .map((edge) => edge.id));
+    setExistingMidOffsets((current) => (current || []).filter((item) => !deletedEdgeIds.has(item.edgeId)));
   };
 
-  const onDeleteNode = (event) => {
+  const onDeleteNode = () => {
+    if (!selectedNode || selectedNode.currentId === rootNode?.currentId) return;
     deleteChild();
     setSelectedNode(null);
   };
@@ -763,6 +704,7 @@ const NodeFlowInstance = ({
 
   const updateNodePosition = (nodeIdToUpdate, newPos) => {
     const updatePositionRecursively = (node) => {
+      if (!node) return node;
       if (node.currentId === nodeIdToUpdate) {
         if (lockedY) {
           newPos.y = initialY;
@@ -775,9 +717,9 @@ const NodeFlowInstance = ({
         };
       }
 
-      const updatedNoChild = node.noChild.map(updatePositionRecursively);
+      const updatedNoChild = (node.noChild || []).map(updatePositionRecursively);
 
-      const updatedYesChild = node.yesChild.map(updatePositionRecursively);
+      const updatedYesChild = (node.yesChild || []).map(updatePositionRecursively);
 
       return {
         ...node,
@@ -786,7 +728,12 @@ const NodeFlowInstance = ({
       };
     };
 
-    setRootNode((prevRootNode) => updatePositionRecursively(prevRootNode));
+    const nextRoot = updatePositionRecursively(rootNode);
+    const nextDetached = detachedTrees.map(updatePositionRecursively);
+    setForest({ rootNode: nextRoot, detachedTrees: nextDetached });
+    if (selectedNode?.currentId === nodeIdToUpdate) {
+      setSelectedNode(findNodeInForest(nextRoot, nodeIdToUpdate, nextDetached));
+    }
   };
 
   const handleNodeDragStop = (event, node) => {
@@ -831,6 +778,7 @@ const NodeFlowInstance = ({
     setNodes((prevNodes) => deduplicateNodes(prevNodes));
   }, []);
 
+
   /*
    * ============================================================
    * REACT FLOW RENDERING
@@ -845,7 +793,7 @@ const NodeFlowInstance = ({
   return (
     <ReactFlow
       className="admin-tree-editor-flow"
-      nodes={nodes}
+      nodes={loadedNodes}
       edges={edges}
       edgeTypes={{
         detailed: DetailedEdge,
@@ -853,6 +801,7 @@ const NodeFlowInstance = ({
       onNodesChange={onNodesChange}
       onEdgesChange={onEdgesChange}
       onConnect={onConnect}
+      isValidConnection={isValidConnection}
       onInit={setRfInstance}
       fitView
       fitViewOptions={{
@@ -902,7 +851,7 @@ const NodeFlowInstance = ({
           <button
             className="tree-flow-panel-btn"
             onClick={AddNoChildToSelectedNode}
-            disabled={selectedNode && selectedNode.noChild.length !== 0}
+            disabled={!selectedNode || selectedNode.noChild.length !== 0}
           >
             Add No
           </button>
@@ -910,7 +859,7 @@ const NodeFlowInstance = ({
           <button
             className="tree-flow-panel-btn"
             onClick={addYesChildToSelectedNode}
-            disabled={selectedNode && selectedNode.yesChild.length !== 0}
+            disabled={!selectedNode || selectedNode.yesChild.length !== 0}
           >
             Add Yes
           </button>
@@ -918,7 +867,7 @@ const NodeFlowInstance = ({
           <button
             className="tree-flow-panel-btn"
             onClick={onDeleteNode}
-            disabled={selectedNode && selectedNode.currentId === "node0"}
+            disabled={!selectedNode || selectedNode.currentId === rootNode?.currentId}
           >
             Delete
           </button>
@@ -966,6 +915,16 @@ const NodeFlowInstance = ({
             title="Reset the connection arrow to its default bend."
           >
             Reset Arrow Bend
+          </button>
+
+          <button
+            type="button"
+            className="tree-flow-panel-btn tree-flow-detach-btn"
+            onClick={removeSelectedIncomingArrow}
+            disabled={!incomingEdge || multiSelectOn}
+            title="Remove the incoming connection while keeping this node and its descendants."
+          >
+            Remove Incoming Arrow
           </button>
 
           <button

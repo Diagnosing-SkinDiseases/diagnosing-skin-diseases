@@ -5,16 +5,15 @@ const ObjectId = mongoose.Types.ObjectId;
 
 // Create Tree
 const createTree = async (req, res) => {
-  let { name, nodeTree, aboutLink, status, coverImage, existingMidOffsets } =
+  let { name, nodeTree, detachedTrees = [], aboutLink, status, coverImage, existingMidOffsets } =
     req.body;
 
   if (status) {
     status = status.toUpperCase();
   }
-  nodeTree = inOrderToList(nodeTree, []);
-  const articleId = extractArticleId(aboutLink);
-
   try {
+    nodeTree = flattenAndValidateForest(nodeTree, detachedTrees);
+    const articleId = extractArticleId(aboutLink);
     const previewText = await extractPreviewText(articleId);
 
     const tree = await Tree.create({
@@ -59,23 +58,11 @@ const getTree = async (req, res) => {
 
 // Update tree
 const updateTree = async (req, res) => {
-  let { nodeTree, status, aboutLink } = req.body;
+  let { nodeTree, detachedTrees = [], status, aboutLink } = req.body;
   if (status) {
     status = status.toUpperCase();
     req.body.status = status;
   }
-  if (nodeTree) {
-    nodeTree = inOrderToList(nodeTree, []);
-    req.body.nodes = nodeTree;
-  }
-
-  if (aboutLink) {
-    // Fetch article and extract preview
-    const articleId = extractArticleId(aboutLink);
-    const previewText = await extractPreviewText(articleId);
-    req.body.previewText = previewText;
-  }
-
   const { id, ...data } = req.body;
 
   if (!mongoose.Types.ObjectId.isValid(id)) {
@@ -83,6 +70,15 @@ const updateTree = async (req, res) => {
   }
 
   try {
+    delete data.detachedTrees;
+    if (nodeTree) {
+      data.nodes = flattenAndValidateForest(nodeTree, detachedTrees);
+      delete data.nodeTree;
+    }
+    if (aboutLink) {
+      const articleId = extractArticleId(aboutLink);
+      data.previewText = await extractPreviewText(articleId);
+    }
     const tree = await Tree.findOneAndUpdate(
       { _id: ObjectId.createFromHexString(id) },
       { ...data },
@@ -114,17 +110,56 @@ const deleteTree = async (req, res) => {
 };
 
 // Helper functions
-const inOrderToList = (node, acc) => {
-  if (node) {
-    let { parentId, content, currentId, yesChild, noChild, xPos, yPos } = node;
-    let parsedNode = { currentId, content, parentId, xPos, yPos };
-    parsedNode.noChildId = noChild ? noChild.currentId : null;
-    parsedNode.yesChildId = yesChild ? yesChild.currentId : null;
-    acc.push(parsedNode);
-    inOrderToList(node.noChild, acc);
-    inOrderToList(node.yesChild, acc);
+const flattenAndValidateForest = (canonicalRoot, detachedRoots = []) => {
+  const rows = [];
+  const seen = new Set();
+  const visit = (node, expectedParentId) => {
+    if (!node) return;
+    if (!node.currentId || seen.has(node.currentId)) {
+      throw new Error(`Invalid or duplicate node ID: ${node.currentId || "(missing)"}`);
+    }
+    if (node.parentId != null && node.parentId !== expectedParentId) {
+      throw new Error(`Invalid parent reference for node ${node.currentId}`);
+    }
+    seen.add(node.currentId);
+    const yes = node.yesChild || null;
+    const no = node.noChild || null;
+    rows.push({
+      currentId: node.currentId,
+      parentId: expectedParentId,
+      content: node.content,
+      xPos: node.xPos,
+      yPos: node.yPos,
+      yesChildId: yes?.currentId || null,
+      noChildId: no?.currentId || null,
+    });
+    visit(yes, node.currentId);
+    visit(no, node.currentId);
+  };
+  if (!canonicalRoot) throw new Error("A canonical root node is required");
+  visit(canonicalRoot, null);
+  for (const detachedRoot of detachedRoots) {
+    if (detachedRoot?.parentId != null) {
+      throw new Error(`Detached root ${detachedRoot.currentId} must have no parent`);
+    }
+    visit(detachedRoot, null);
   }
-  return acc;
+
+  const byId = new Map(rows.map((node) => [node.currentId, node]));
+  const parentCounts = new Map();
+  for (const node of rows) {
+    for (const childId of [node.yesChildId, node.noChildId].filter(Boolean)) {
+      const child = byId.get(childId);
+      if (!child || child.parentId !== node.currentId) {
+        throw new Error(`Invalid child relationship from ${node.currentId} to ${childId}`);
+      }
+      parentCounts.set(childId, (parentCounts.get(childId) || 0) + 1);
+    }
+  }
+  if (rows.some((node) => (parentCounts.get(node.currentId) || 0) > 1)) {
+    throw new Error("A node cannot have more than one parent");
+  }
+  return rows;
 };
 
 /**
@@ -188,4 +223,5 @@ module.exports = {
   getTree,
   updateTree,
   deleteTree,
+  flattenAndValidateForest,
 };

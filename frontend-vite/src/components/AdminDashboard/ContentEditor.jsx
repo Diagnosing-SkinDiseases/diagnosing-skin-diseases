@@ -20,6 +20,7 @@ import {
   apiCreateTree,
   apiUpdateTree,
 } from "../../apiControllers/treeApiController";
+import { flattenTreeForest } from "../treeForest";
 
 /**
  * ContentEditor is a component for creating and editing different types of content
@@ -125,6 +126,7 @@ const ContentEditor = ({ contentType }) => {
           };
 
           trimNodeTree(trimmedTreePayload.nodeTree);
+          (trimmedTreePayload.detachedTrees || []).forEach(trimNodeTree);
           setTreePayload(trimmedTreePayload);
           updatedContent = trimmedTreePayload;
         }
@@ -212,7 +214,7 @@ const ContentEditor = ({ contentType }) => {
       case ContentTypeEnum.ARTICLE:
         return <Article onUpdate={handleArticleUpdate} />;
       case ContentTypeEnum.TREE:
-        return <Tree existingId={id} setTreePayload={setTreePayload} />;
+        return <Tree key={id || "new-tree"} existingId={id} setTreePayload={setTreePayload} />;
       default:
         return <div>Please select a content type.</div>;
     }
@@ -376,20 +378,11 @@ const ContentEditor = ({ contentType }) => {
           break;
         case ContentTypeEnum.TREE:
           previewPath = `/admin/trees/preview`;
-          const inOrderToList = (node, acc) => {
-            if (node) {
-              let { parentId, content, currentId, yesChild, noChild } = node;
-              let parsedNode = { currentId, content, parentId };
-              parsedNode.noChildId = noChild ? noChild.currentId : null;
-              parsedNode.yesChildId = yesChild ? yesChild.currentId : null;
-              acc.push(parsedNode);
-              inOrderToList(node.noChild, acc);
-              inOrderToList(node.yesChild, acc);
-            }
-            return acc;
-          };
           previewData = sanitizedContent;
-          previewData.nodes = inOrderToList(previewData.nodeTree, []);
+          previewData.nodes = flattenTreeForest(
+            previewData.nodeTree,
+            previewData.detachedTrees || [],
+          );
           break;
         default:
           console.error("Unknown content type.");
